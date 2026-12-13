@@ -1,0 +1,39 @@
+
+# Environment and secret configuration
+.env
+.env.*
+!.env.example
+
+# Database credentials and Paystack secrets
+core/db_cred.php
+# Paystack credentials
+core/paystack_cred.php
+
+# Logs and debugging
+*.log
+error/
+logs/
+*.dmp
+
+# Database backups and exports
+*.sql
+*.sql.gz
+*.zip
+*.bak
+*.old
+
+# Temporary files
+*.tmp
+*.temp
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# Dependencies
+/vendor/
+node_modules/
+
+# IDE settings
+.vscode/
+.idea/
