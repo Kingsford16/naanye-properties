@@ -5,41 +5,35 @@ require_once __DIR__ . '/../core/db_class.php';
 
 class BookingClass extends Database
 {
-    // Check whether a property is available
     public function isPropertyAvailable($propertyId)
     {
-        $sql = "SELECT property_status FROM properties
-                WHERE property_id = ?";
+        $stmt = $this->conn->prepare(
+            "SELECT property_status FROM properties WHERE property_id = ?"
+        );
 
-        $stmt = $this->conn->prepare($sql);
-
-        if (!$stmt) {
-            return false;
-        }
+        if (!$stmt) return false;
 
         $stmt->bind_param("i", $propertyId);
         $stmt->execute();
-
         $property = $stmt->get_result()->fetch_assoc();
 
         return $property && $property['property_status'] === 'available';
     }
 
-
-    // Create a pending booking and temporarily hold the property
-    public function createBooking($customerId, $propertyId, $amountDue)
+    // Create a booking using the full property price and required deposit
+    public function createBooking($customerId, $propertyId, $totalPrice, $depositAmount = null)
     {
+        $depositAmount = $depositAmount ?? $totalPrice;
+
         $this->conn->begin_transaction();
 
         try {
-            // Lock the property to prevent two customers booking it together
-            $sql = "SELECT property_status FROM properties
-                    WHERE property_id = ? FOR UPDATE";
-
-            $stmt = $this->conn->prepare($sql);
+            $stmt = $this->conn->prepare(
+                "SELECT property_status FROM properties
+                 WHERE property_id = ? FOR UPDATE"
+            );
             $stmt->bind_param("i", $propertyId);
             $stmt->execute();
-
             $property = $stmt->get_result()->fetch_assoc();
 
             if (!$property || $property['property_status'] !== 'available') {
@@ -47,102 +41,91 @@ class BookingClass extends Database
                 return false;
             }
 
-            // Create the pending booking
-            $sql = "INSERT INTO bookings
-                    (customer_id, property_id, amount_due, booking_status)
-                    VALUES (?, ?, ?, 'pending')";
+            $stmt = $this->conn->prepare(
+                "INSERT INTO bookings
+                 (customer_id, property_id, amount_due, total_price,
+                  deposit_amount, payment_status, booking_status)
+                 VALUES (?, ?, ?, ?, ?, 'unpaid', 'pending')"
+            );
 
-            $stmt = $this->conn->prepare($sql);
-            $stmt->bind_param("iid", $customerId, $propertyId, $amountDue);
+            $stmt->bind_param(
+                "iiddd",
+                $customerId,
+                $propertyId,
+                $totalPrice,
+                $totalPrice,
+                $depositAmount
+            );
             $stmt->execute();
 
             $bookingId = $this->conn->insert_id;
 
-            // Temporarily hold the property during payment
-            $sql = "UPDATE properties
-                    SET property_status = 'on_hold'
-                    WHERE property_id = ?";
-
-            $stmt = $this->conn->prepare($sql);
+            $stmt = $this->conn->prepare(
+                "UPDATE properties SET property_status = 'on_hold'
+                 WHERE property_id = ?"
+            );
             $stmt->bind_param("i", $propertyId);
             $stmt->execute();
 
             $this->conn->commit();
-
             return $bookingId;
 
-        } catch (Exception $e) {
+        } catch (Throwable $e) {
             $this->conn->rollback();
             error_log('Booking creation failed: ' . $e->getMessage());
             return false;
         }
     }
 
-
-    // Save a Paystack payment attempt
     public function savePayment($bookingId, $reference, $amount, $currency = 'GHS')
     {
-        $sql = "INSERT INTO payments
-                (booking_id, reference, amount, currency, payment_status)
-                VALUES (?, ?, ?, ?, 'pending')";
+        $stmt = $this->conn->prepare(
+            "INSERT INTO payments
+             (booking_id, reference, amount, currency, payment_status)
+             VALUES (?, ?, ?, ?, 'pending')"
+        );
 
-        $stmt = $this->conn->prepare($sql);
-
-        if (!$stmt) {
-            return false;
-        }
+        if (!$stmt) return false;
 
         $stmt->bind_param("isds", $bookingId, $reference, $amount, $currency);
-
         return $stmt->execute();
     }
 
-
-    // Retrieve payment and related booking details using reference
     public function getPaymentByReference($reference)
     {
-        $sql = "SELECT payments.*,
-                       bookings.customer_id,
-                       bookings.property_id,
-                       bookings.amount_due,
-                       bookings.booking_status
-                FROM payments
-                INNER JOIN bookings
-                    ON payments.booking_id = bookings.booking_id
-                WHERE payments.reference = ?";
+        $stmt = $this->conn->prepare(
+            "SELECT p.*, b.customer_id, b.property_id, b.amount_due,
+                    b.total_price, b.deposit_amount, b.payment_status AS booking_payment_status,
+                    b.booking_status
+             FROM payments p
+             INNER JOIN bookings b ON p.booking_id = b.booking_id
+             WHERE p.reference = ?"
+        );
 
-        $stmt = $this->conn->prepare($sql);
-
-        if (!$stmt) {
-            return false;
-        }
+        if (!$stmt) return false;
 
         $stmt->bind_param("s", $reference);
         $stmt->execute();
-
         return $stmt->get_result()->fetch_assoc();
     }
 
-
-    // Mark a verified payment as successful
+    // Confirm a verified payment and recalculate the outstanding balance
     public function markPaymentPaid($reference, $channel = null)
     {
         $this->conn->begin_transaction();
 
         try {
-            $sql = "SELECT payments.payment_status,
-                           bookings.booking_id,
-                           bookings.property_id
-                    FROM payments
-                    INNER JOIN bookings
-                        ON payments.booking_id = bookings.booking_id
-                    WHERE payments.reference = ?
-                    FOR UPDATE";
+            $stmt = $this->conn->prepare(
+                "SELECT p.payment_status, p.booking_id,
+                        b.property_id, b.total_price, b.booking_status
+                 FROM payments p
+                 INNER JOIN bookings b ON p.booking_id = b.booking_id
+                 WHERE p.reference = ?
+                 FOR UPDATE"
+            );
 
-            $stmt = $this->conn->prepare($sql);
             $stmt->bind_param("s", $reference);
             $stmt->execute();
-
             $payment = $stmt->get_result()->fetch_assoc();
 
             if (!$payment) {
@@ -150,7 +133,6 @@ class BookingClass extends Database
                 return false;
             }
 
-            // Avoid processing the same successful payment twice
             if ($payment['payment_status'] === 'paid') {
                 $this->conn->commit();
                 return true;
@@ -161,76 +143,79 @@ class BookingClass extends Database
                 return false;
             }
 
-            $bookingId = $payment['booking_id'];
-            $propertyId = $payment['property_id'];
+            $bookingId = (int)$payment['booking_id'];
+            $propertyId = (int)$payment['property_id'];
 
-            $sql = "UPDATE payments
-                    SET payment_status = 'paid',
-                        channel = ?,
-                        paid_at = NOW()
-                    WHERE reference = ?";
-
-            $stmt = $this->conn->prepare($sql);
+            $stmt = $this->conn->prepare(
+                "UPDATE payments
+                 SET payment_status = 'paid', channel = ?, paid_at = NOW()
+                 WHERE reference = ? AND payment_status = 'pending'"
+            );
             $stmt->bind_param("ss", $channel, $reference);
             $stmt->execute();
 
-            $sql = "UPDATE bookings
-                    SET booking_status = 'confirmed'
-                    WHERE booking_id = ?";
-
-            $stmt = $this->conn->prepare($sql);
+            $stmt = $this->conn->prepare(
+                "SELECT COALESCE(SUM(amount), 0) AS total_paid
+                 FROM payments
+                 WHERE booking_id = ? AND payment_status = 'paid'"
+            );
             $stmt->bind_param("i", $bookingId);
             $stmt->execute();
+            $paidRow = $stmt->get_result()->fetch_assoc();
 
-            $sql = "UPDATE properties
-                    SET property_status = 'reserved'
-                    WHERE property_id = ?";
+            $totalPaid = (float)$paidRow['total_paid'];
+            $totalPrice = (float)$payment['total_price'];
 
-            $stmt = $this->conn->prepare($sql);
+            $newPaymentStatus = ($totalPaid >= $totalPrice)
+                ? 'paid'
+                : 'partially_paid';
+
+            $stmt = $this->conn->prepare(
+                "UPDATE bookings
+                 SET booking_status = 'confirmed', payment_status = ?
+                 WHERE booking_id = ?"
+            );
+            $stmt->bind_param("si", $newPaymentStatus, $bookingId);
+            $stmt->execute();
+
+            // Reserve the property after the first successful payment.
+            $stmt = $this->conn->prepare(
+                "UPDATE properties
+                 SET property_status = 'reserved'
+                 WHERE property_id = ? AND property_status IN ('on_hold', 'available')"
+            );
             $stmt->bind_param("i", $propertyId);
             $stmt->execute();
 
             $this->conn->commit();
-
             return true;
 
-        } catch (Exception $e) {
+        } catch (Throwable $e) {
             $this->conn->rollback();
             error_log('Payment confirmation failed: ' . $e->getMessage());
             return false;
         }
     }
 
-
-    // Mark a payment attempt as failed and release the property
+    // A failed later instalment must never cancel a confirmed booking
     public function markPaymentFailed($reference)
     {
         $this->conn->begin_transaction();
 
         try {
-            // Retrieve and lock the payment and its booking
-            $sql = "SELECT payments.payment_status,
-                           payments.booking_id,
-                           bookings.booking_status,
-                           bookings.property_id
-                    FROM payments
-                    INNER JOIN bookings
-                        ON payments.booking_id = bookings.booking_id
-                    WHERE payments.reference = ?
-                    FOR UPDATE";
+            $stmt = $this->conn->prepare(
+                "SELECT p.payment_status, p.booking_id,
+                        b.booking_status, b.property_id
+                 FROM payments p
+                 INNER JOIN bookings b ON p.booking_id = b.booking_id
+                 WHERE p.reference = ?
+                 FOR UPDATE"
+            );
 
-            $stmt = $this->conn->prepare($sql);
-
-            if (!$stmt) {
-                throw new Exception("Could not prepare payment query.");
-            }
+            if (!$stmt) throw new Exception('Could not prepare payment query.');
 
             $stmt->bind_param("s", $reference);
-
-            if (!$stmt->execute()) {
-                throw new Exception("Could not retrieve payment.");
-            }
-
+            $stmt->execute();
             $payment = $stmt->get_result()->fetch_assoc();
 
             if (!$payment) {
@@ -238,197 +223,184 @@ class BookingClass extends Database
                 return false;
             }
 
-            // A successful payment must never be changed to failed
             if ($payment['payment_status'] === 'paid') {
                 $this->conn->rollback();
                 return false;
             }
 
-            $bookingId = (int) $payment['booking_id'];
-            $propertyId = (int) $payment['property_id'];
-
-            // Mark this payment attempt as failed
             if ($payment['payment_status'] === 'pending') {
-
-                $sql = "UPDATE payments
-                        SET payment_status = 'failed'
-                        WHERE reference = ?
-                        AND payment_status = 'pending'";
-
-                $stmt = $this->conn->prepare($sql);
-
-                if (!$stmt) {
-                    throw new Exception("Could not prepare payment update.");
-                }
-
+                $stmt = $this->conn->prepare(
+                    "UPDATE payments SET payment_status = 'failed'
+                     WHERE reference = ? AND payment_status = 'pending'"
+                );
                 $stmt->bind_param("s", $reference);
-
-                if (!$stmt->execute()) {
-                    throw new Exception("Could not mark payment as failed.");
-                }
+                $stmt->execute();
             }
 
-            // Check whether another payment attempt is pending or paid
-            $sql = "SELECT COUNT(*) AS active_attempts
-                    FROM payments
-                    WHERE booking_id = ?
-                    AND payment_status IN ('pending', 'paid')";
+            $bookingId = (int)$payment['booking_id'];
 
-            $stmt = $this->conn->prepare($sql);
-
-            if (!$stmt) {
-                throw new Exception("Could not prepare payment check.");
-            }
-
+            $stmt = $this->conn->prepare(
+                "SELECT
+                    SUM(payment_status = 'paid') AS paid_count,
+                    SUM(payment_status = 'pending') AS pending_count
+                 FROM payments WHERE booking_id = ?"
+            );
             $stmt->bind_param("i", $bookingId);
+            $stmt->execute();
+            $counts = $stmt->get_result()->fetch_assoc();
 
-            if (!$stmt->execute()) {
-                throw new Exception("Could not check other payment attempts.");
-            }
-
-            $result = $stmt->get_result()->fetch_assoc();
-
-            // Do not cancel or release a booking if another payment
-            // attempt is still pending or has already been paid
-            if ((int) $result['active_attempts'] > 0) {
-                $this->conn->commit();
-                return true;
-            }
-
-            // Cancel the booking if it is still pending
-            // This also allows an already-cancelled booking to be processed again
-            if ($payment['booking_status'] === 'pending') {
-
-                $sql = "UPDATE bookings
-                        SET booking_status = 'cancelled'
-                        WHERE booking_id = ?
-                        AND booking_status = 'pending'";
-
-                $stmt = $this->conn->prepare($sql);
-
-                if (!$stmt) {
-                    throw new Exception("Could not prepare booking cancellation.");
-                }
-
+            // Only cancel a booking that has never received a successful
+            // payment and has no other pending payment attempt.
+            if (
+                $payment['booking_status'] === 'pending' &&
+                (int)$counts['paid_count'] === 0 &&
+                (int)$counts['pending_count'] === 0
+            ) {
+                $stmt = $this->conn->prepare(
+                    "UPDATE bookings SET booking_status = 'cancelled'
+                     WHERE booking_id = ? AND booking_status = 'pending'"
+                );
                 $stmt->bind_param("i", $bookingId);
+                $stmt->execute();
 
-                if (!$stmt->execute()) {
-                    throw new Exception("Could not cancel booking.");
-                }
-            }
+                $propertyId = (int)$payment['property_id'];
 
-            // Release the property if it is still on hold.
-            // This is deliberately outside the pending-booking condition
-            // so an already-cancelled booking can release its property.
-            if ($payment['booking_status'] === 'pending' ||
-                $payment['booking_status'] === 'cancelled') {
-
-                $sql = "UPDATE properties
-                        SET property_status = 'available'
-                        WHERE property_id = ?
-                        AND property_status = 'on_hold'";
-
-                $stmt = $this->conn->prepare($sql);
-
-                if (!$stmt) {
-                    throw new Exception("Could not prepare property release.");
-                }
-
+                $stmt = $this->conn->prepare(
+                    "UPDATE properties SET property_status = 'available'
+                     WHERE property_id = ? AND property_status = 'on_hold'"
+                );
                 $stmt->bind_param("i", $propertyId);
-
-                if (!$stmt->execute()) {
-                    throw new Exception("Could not release property.");
-                }
+                $stmt->execute();
             }
 
             $this->conn->commit();
-
             return true;
 
-        } catch (Exception $e) {
+        } catch (Throwable $e) {
             $this->conn->rollback();
             error_log('Failed payment update error: ' . $e->getMessage());
             return false;
         }
     }
 
-
-    // Retrieve a booking by its ID
     public function getBookingById($bookingId)
     {
-        $sql = "SELECT * FROM bookings WHERE booking_id = ?";
-
-        $stmt = $this->conn->prepare($sql);
-
-        if (!$stmt) {
-            return false;
-        }
+        $stmt = $this->conn->prepare(
+            "SELECT * FROM bookings WHERE booking_id = ?"
+        );
+        if (!$stmt) return false;
 
         $stmt->bind_param("i", $bookingId);
         $stmt->execute();
-
         return $stmt->get_result()->fetch_assoc();
     }
 
-
-    // Retrieve all bookings belonging to a customer
-    public function getCustomerBookings($customerId)
+    public function getBookingPaymentSummary($bookingId)
     {
-        $sql = "SELECT * FROM bookings
-                WHERE customer_id = ?
-                ORDER BY created_at DESC";
+        $stmt = $this->conn->prepare(
+            "SELECT b.booking_id, b.customer_id, b.property_id,
+                    b.total_price, b.deposit_amount, b.booking_status,
+                    b.payment_status,
+                    COALESCE(SUM(
+                        CASE WHEN p.payment_status = 'paid'
+                        THEN p.amount ELSE 0 END
+                    ), 0) AS total_paid
+             FROM bookings b
+             LEFT JOIN payments p ON b.booking_id = p.booking_id
+             WHERE b.booking_id = ?
+             GROUP BY b.booking_id"
+        );
 
-        $stmt = $this->conn->prepare($sql);
+        if (!$stmt) return false;
 
-        if (!$stmt) {
-            return [];
+        $stmt->bind_param("i", $bookingId);
+        $stmt->execute();
+        $row = $stmt->get_result()->fetch_assoc();
+
+        if ($row) {
+            $row['outstanding_balance'] = max(
+                0,
+                (float)$row['total_price'] - (float)$row['total_paid']
+            );
         }
 
-        $stmt->bind_param("i", $customerId);
+        return $row;
+    }
 
-        if (!$stmt->execute()) {
-            return [];
-        }
+    public function getBookingPayments($bookingId)
+    {
+        $stmt = $this->conn->prepare(
+            "SELECT payment_id, reference, amount, currency,
+                    channel, payment_status, paid_at
+             FROM payments
+             WHERE booking_id = ?
+             ORDER BY payment_id DESC"
+        );
 
+        if (!$stmt) return [];
+
+        $stmt->bind_param("i", $bookingId);
+        $stmt->execute();
         return $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
     }
 
+    public function getCustomerBookings($customerId)
+    {
+        $stmt = $this->conn->prepare(
+            "SELECT b.*,
+                    pr.property_title,
+                    pr.property_price,
+                    COALESCE((
+                        SELECT SUM(p.amount) FROM payments p
+                        WHERE p.booking_id = b.booking_id
+                        AND p.payment_status = 'paid'
+                    ), 0) AS total_paid
+             FROM bookings b
+             INNER JOIN properties pr ON b.property_id = pr.property_id
+             WHERE b.customer_id = ?
+             ORDER BY b.created_at DESC"
+        );
 
-    // Retrieve all bookings
+        if (!$stmt) return [];
+
+        $stmt->bind_param("i", $customerId);
+        $stmt->execute();
+
+        $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+
+        foreach ($rows as &$row) {
+            $row['outstanding_balance'] = max(
+                0,
+                (float)$row['total_price'] - (float)$row['total_paid']
+            );
+        }
+
+        return $rows;
+    }
+
     public function getAllBookings()
     {
-        $sql = "SELECT * FROM bookings ORDER BY created_at DESC";
-
-        $result = $this->conn->query($sql);
-
+        $result = $this->conn->query(
+            "SELECT * FROM bookings ORDER BY created_at DESC"
+        );
         return $result ? $result->fetch_all(MYSQLI_ASSOC) : [];
     }
 
-
-    // Update booking status
     public function updateBookingStatus($bookingId, $status)
     {
-        $sql = "UPDATE bookings
-                SET booking_status = ?
-                WHERE booking_id = ?";
-
-        $stmt = $this->conn->prepare($sql);
-
-        if (!$stmt) {
-            return false;
-        }
+        $stmt = $this->conn->prepare(
+            "UPDATE bookings SET booking_status = ? WHERE booking_id = ?"
+        );
+        if (!$stmt) return false;
 
         $stmt->bind_param("si", $status, $bookingId);
-
         return $stmt->execute();
     }
 
-
-// Retrieve old pending payments for Paystack verification
+    
 public function getStalePendingPayments($minutes = 15)
 {
-    // Keep the waiting period within safe limits
-    $seconds = max(1, min(86400, (int) round($minutes * 60)));
+    $seconds = max(1, min(86400, (int)round($minutes * 60)));
 
     $sql = "SELECT
                 p.reference,
@@ -438,12 +410,12 @@ public function getStalePendingPayments($minutes = 15)
             INNER JOIN bookings b
                 ON p.booking_id = b.booking_id
             WHERE p.payment_status = 'pending'
-              AND b.booking_status = 'pending'
-              AND b.created_at <= DATE_SUB(
+              AND b.booking_status IN ('pending', 'confirmed')
+              AND p.created_at <= DATE_SUB(
                   NOW(),
                   INTERVAL $seconds SECOND
-                )
-            ORDER BY b.created_at ASC
+              )
+            ORDER BY p.created_at ASC
             LIMIT 20";
 
     $result = $this->conn->query($sql);
@@ -451,6 +423,7 @@ public function getStalePendingPayments($minutes = 15)
     return $result
         ? $result->fetch_all(MYSQLI_ASSOC)
         : [];
-    }
+}
 
 }
+?>

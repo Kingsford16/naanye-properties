@@ -45,7 +45,7 @@ if (
     <title>Naa Nye Properties</title>
 
     <link rel="stylesheet"
-          href="<?php echo BASE_URL; ?>/css/style.css?v=2">
+         href="<?php echo BASE_URL; ?>/css/style.css?v=3"
 
 </head>
 
@@ -106,6 +106,10 @@ if (
                         My Bookings
                     </a>
 
+                    <a href="<?php echo BASE_URL; ?>/views/my_site_visits.php">
+                        My Site Visits
+                    </a>
+
                 <?php endif; ?>
 
                 <a href="<?php echo BASE_URL; ?>/views/account/my_account.php">
@@ -142,8 +146,6 @@ if (
                 GHS <?php echo number_format($cartTotal, 2); ?>
 
             </span>
-
-            
 
         </nav>
 

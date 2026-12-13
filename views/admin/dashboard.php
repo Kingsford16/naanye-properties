@@ -48,6 +48,12 @@ include __DIR__ . '/../layout/header.php';
                 <a href="<?php echo BASE_URL; ?>/views/admin/bookings.php">Manage Bookings</a>
             </div>
 
+            <div class="dashboard-card">
+                <h3>Sales Report</h3>
+                <p>View sales, payments and outstanding balances.</p>
+                <a href="<?php echo BASE_URL; ?>/views/admin/sales_report.php">View Sales Report</a>
+            </div>
+
         </div>
     </section>
 

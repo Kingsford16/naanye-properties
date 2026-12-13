@@ -792,3 +792,73 @@ tr:hover td {
     vertical-align: middle;
     flex-shrink: 0;
 }
+
+
+/* =========================================
+   HOMEPAGE PROPERTY ACTION BUTTONS
+========================================= */
+
+.property-actions {
+    display: flex;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding: 15px 18px 20px;
+    align-items: center;
+}
+
+.property-actions a,
+.property-actions button {
+    display: inline-block;
+    flex: 1;
+    min-width: 120px;
+    padding: 12px 14px;
+    border-radius: 6px;
+    text-align: center;
+    text-decoration: none;
+    font-size: 14px;
+    font-weight: bold;
+    border: none;
+    cursor: pointer;
+    transition: 0.3s ease;
+}
+
+.property-actions .view-property-btn {
+    background: #173f35;
+    color: #ffffff;
+}
+
+.property-actions .view-property-btn:hover {
+    background: #102e27;
+    color: #ffffff;
+    transform: translateY(-2px);
+}
+
+.property-actions .book-property-btn {
+    background: #d5a84b;
+    color: #102e27;
+}
+
+.property-actions .book-property-btn:hover {
+    background: #b98c32;
+    color: #ffffff;
+    transform: translateY(-2px);
+}
+
+.property-actions button:disabled {
+    background: #718078;
+    color: #ffffff;
+    cursor: not-allowed;
+    opacity: 0.7;
+}
+
+@media (max-width: 480px) {
+    .property-actions {
+        flex-direction: column;
+    }
+
+    .property-actions a,
+    .property-actions button {
+        width: 100%;
+    }
+}
+

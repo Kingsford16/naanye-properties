@@ -7,18 +7,18 @@ require_once __DIR__ . '/../controllers/CartOrderController.php';
 
 $orderController = new CartOrderController();
 
-// Find orders that have passed their 30-second expiry time
+// Retrieve payment attempts older than 10 seconds.
 $expiredPayments = $orderController->getExpiredPendingPayments(20);
 
 foreach ($expiredPayments as $payment) {
 
     $reference = $payment['reference'];
 
-    // Ask Paystack for the actual transaction status
+    // Verify the transaction directly with Paystack.
     $response = paystack_verify_transaction($reference);
 
-    // Do not change inventory if Paystack cannot be reached
     if (
+        !is_array($response) ||
         empty($response['status']) ||
         empty($response['data'])
     ) {
@@ -30,10 +30,10 @@ foreach ($expiredPayments as $payment) {
     }
 
     $transactionStatus = strtolower(
-        $response['data']['status'] ?? ''
+        trim($response['data']['status'] ?? '')
     );
 
-    // Paystack confirms successful payment
+    // Handle successful transactions.
     if ($transactionStatus === 'success') {
 
         $verifiedAmount = (int) ($response['data']['amount'] ?? 0);
@@ -43,12 +43,16 @@ foreach ($expiredPayments as $payment) {
         );
 
         $verifiedCurrency = strtoupper(
-            $response['data']['currency'] ?? ''
+            trim($response['data']['currency'] ?? '')
+        );
+
+        $expectedCurrency = strtoupper(
+            trim($payment['currency'])
         );
 
         if (
             $verifiedAmount !== $expectedAmount ||
-            $verifiedCurrency !== strtoupper($payment['currency'])
+            $verifiedCurrency !== $expectedCurrency
         ) {
             error_log(
                 'Expired cart payment amount/currency mismatch: ' .
@@ -60,16 +64,27 @@ foreach ($expiredPayments as $payment) {
 
         $channel = $response['data']['channel'] ?? null;
 
-        if ($orderController->markPaymentPaid($reference, $channel)) {
+        $paid = $orderController->markPaymentPaid(
+            $reference,
+            $channel
+        );
 
-            $orderController->clearPurchasedCartItemsForCustomer(
+        if ($paid) {
+
+            $cleared = $orderController->clearPurchasedCartItemsForCustomer(
                 (int) $payment['order_id'],
                 (int) $payment['customer_id'],
                 get_ip()
             );
 
-        } else {
+            if (!$cleared) {
+                error_log(
+                    'Could not clear cart for recovered order: ' .
+                    $payment['order_id']
+                );
+            }
 
+        } else {
             error_log(
                 'Could not confirm expired cart payment: ' . $reference
             );
@@ -78,20 +93,36 @@ foreach ($expiredPayments as $payment) {
         continue;
     }
 
-    // Release inventory only when Paystack confirms failure
-    if (
-        $transactionStatus === 'failed' ||
-        $transactionStatus === 'abandoned'
-    ) {
+    // Handle confirmed failed transactions.
+    if ($transactionStatus === 'failed') {
 
         if (!$orderController->markPaymentFailed($reference)) {
             error_log(
-                'Could not release expired cart order: ' . $reference
+                'Could not mark expired cart payment as failed: ' .
+                $reference
             );
         }
 
         continue;
     }
 
-    // If Paystack still reports pending, leave the reservation untouched.
+    // Handle abandoned transactions as cancelled.
+    if ($transactionStatus === 'abandoned') {
+
+        if (!$orderController->markPaymentCancelled($reference)) {
+            error_log(
+                'Could not mark expired cart payment as cancelled: ' .
+                $reference
+            );
+        }
+
+        continue;
+    }
+
+    // Pending or unknown Paystack responses remain processing.
+    error_log(
+        'Expired cart payment remains unresolved. Reference: ' .
+        $reference .
+        ', Paystack status: ' . $transactionStatus
+    );
 }

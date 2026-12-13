@@ -5,10 +5,6 @@ require_once __DIR__ . '/../core/db_class.php';
 
 class SalesReportClass extends Database
 {
-    /**
-     * Get all single-property bookings and cart orders.
-     * Each payment attempt or cart order appears as one transaction.
-     */
     public function getAllSalesTransactions()
     {
         $sql = "
@@ -69,13 +65,10 @@ class SalesReportClass extends Database
                             SEPARATOR '; '
                         )
                         FROM property_order_items oi
-
                         INNER JOIN properties pr
                             ON oi.property_id = pr.property_id
-
                         LEFT JOIN locations l
                             ON pr.property_location = l.location_id
-
                         WHERE oi.order_id = po.order_id
                     ),
                     'No property details'
@@ -123,27 +116,65 @@ class SalesReportClass extends Database
     }
 
 
-    /**
-     * Get summary figures from successful payments only.
-     */
     public function getSalesSummary()
     {
         $sql = "
             SELECT
-                COUNT(*) AS paid_transactions,
-                COALESCE(SUM(amount), 0) AS total_revenue
 
-            FROM (
-                SELECT amount
-                FROM payments
-                WHERE payment_status = 'paid'
+                (
+                    SELECT COUNT(*)
+                    FROM (
+                        SELECT amount
+                        FROM payments
+                        WHERE payment_status = 'paid'
 
-                UNION ALL
+                        UNION ALL
 
-                SELECT amount
-                FROM order_payments
-                WHERE payment_status = 'paid'
-            ) AS successful_payments
+                        SELECT amount
+                        FROM order_payments
+                        WHERE payment_status = 'paid'
+                    ) AS successful_transactions
+                ) AS paid_transactions,
+
+                (
+                    SELECT COALESCE(SUM(amount), 0)
+                    FROM (
+                        SELECT amount
+                        FROM payments
+                        WHERE payment_status = 'paid'
+
+                        UNION ALL
+
+                        SELECT amount
+                        FROM order_payments
+                        WHERE payment_status = 'paid'
+                    ) AS successful_payments
+                ) AS total_revenue,
+
+                (
+                    SELECT COALESCE(
+                        SUM(
+                            GREATEST(
+                                b.total_price - COALESCE(p.total_paid, 0),
+                                0
+                            )
+                        ),
+                        0
+                    )
+                    FROM bookings b
+
+                    LEFT JOIN (
+                        SELECT
+                            booking_id,
+                            SUM(amount) AS total_paid
+                        FROM payments
+                        WHERE payment_status = 'paid'
+                        GROUP BY booking_id
+                    ) p
+                        ON b.booking_id = p.booking_id
+
+                    WHERE b.booking_status = 'confirmed'
+                ) AS outstanding_balances
         ";
 
         $result = $this->conn->query($sql);
@@ -155,7 +186,8 @@ class SalesReportClass extends Database
 
             return [
                 'paid_transactions' => 0,
-                'total_revenue' => 0
+                'total_revenue' => 0,
+                'outstanding_balances' => 0
             ];
         }
 

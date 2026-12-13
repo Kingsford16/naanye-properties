@@ -5,88 +5,89 @@ require_once __DIR__ . '/../core/core.php';
 require_once __DIR__ . '/../core/paystack.php';
 require_once __DIR__ . '/../controllers/CartOrderController.php';
 
-// Get the Paystack payment reference
-$reference = trim($_GET['reference'] ?? '');
+// Paystack may return either reference or trxref.
+$reference = trim(
+    $_GET['reference'] ?? $_GET['trxref'] ?? ''
+);
 
-if (empty($reference)) {
+if ($reference === '') {
     $_SESSION['error'] = 'Payment reference was not received.';
-    redirect_to(BASE_URL . '/views/cart.php');
-    exit;
+    redirect_to(BASE_URL . '/views/my_bookings.php');
 }
 
-// Create order controller
 $orderController = new CartOrderController();
 
-// Find the payment in our database
+// Find the payment using its unique reference.
 $payment = $orderController->getPaymentByReference($reference);
 
 if (!$payment) {
+    error_log(
+        'Cart callback: Payment not found. Reference: ' . $reference
+    );
+
     $_SESSION['error'] = 'Payment record could not be found.';
-    redirect_to(BASE_URL . '/views/cart.php');
-    exit;
+    redirect_to(BASE_URL . '/views/my_bookings.php');
 }
 
-// Make sure the logged-in customer owns this order
-if (
-    !is_logged_in() ||
-    (int) $_SESSION['customer_id'] !== (int) $payment['customer_id']
-) {
-    $_SESSION['error'] = 'You are not authorized to access this order.';
-    redirect_to(BASE_URL . '/views/login.php');
-    exit;
-}
-
-// Verify transaction directly with Paystack
+// Verify directly with Paystack.
 $response = paystack_verify_transaction($reference);
 
-// Check whether Paystack responded successfully
 if (
+    !is_array($response) ||
     empty($response['status']) ||
     empty($response['data'])
 ) {
-    $_SESSION['payment_notice'] =
-        'We could not confirm your payment yet. Please check again shortly.';
+    error_log(
+        'Cart callback verification error for ' . $reference .
+        ': ' . ($response['message'] ?? 'Invalid Paystack response')
+    );
 
-    redirect_to(BASE_URL . '/views/cart.php');
-    exit;
+    $_SESSION['payment_notice'] =
+        'Payment verification is temporarily unavailable. Please check again shortly.';
+
+    redirect_to(BASE_URL . '/views/my_bookings.php');
 }
 
 $transactionStatus = strtolower(
-    $response['data']['status'] ?? ''
+    trim($response['data']['status'] ?? '')
 );
 
-// Handle successful payment
+// Handle successful payment.
 if ($transactionStatus === 'success') {
 
-    // Verify amount
     $verifiedAmount = (int) ($response['data']['amount'] ?? 0);
 
     $expectedAmount = (int) round(
         (float) $payment['amount'] * 100
     );
 
-    // Verify currency
     $verifiedCurrency = strtoupper(
-        $response['data']['currency'] ?? ''
+        trim($response['data']['currency'] ?? '')
+    );
+
+    $expectedCurrency = strtoupper(
+        trim($payment['currency'])
     );
 
     if (
         $verifiedAmount !== $expectedAmount ||
-        $verifiedCurrency !== strtoupper($payment['currency'])
+        $verifiedCurrency !== $expectedCurrency
     ) {
         error_log(
-            'Cart payment amount/currency mismatch. Reference: ' .
-            $reference
+            'Cart callback mismatch. Reference: ' . $reference .
+            ', Expected amount: ' . $expectedAmount .
+            ', Verified amount: ' . $verifiedAmount .
+            ', Expected currency: ' . $expectedCurrency .
+            ', Verified currency: ' . $verifiedCurrency
         );
 
         $_SESSION['payment_notice'] =
-            'Your payment requires additional verification. Please contact support.';
+            'Your payment needs verification. Please contact support.';
 
-        redirect_to(BASE_URL . '/views/cart.php');
-        exit;
+        redirect_to(BASE_URL . '/views/my_bookings.php');
     }
 
-    // Record successful payment and update inventory
+    // Update the database only after Paystack confirms payment.
     $channel = $response['data']['channel'] ?? null;
 
     $paid = $orderController->markPaymentPaid(
@@ -95,14 +96,18 @@ if ($transactionStatus === 'success') {
     );
 
     if (!$paid) {
-        $_SESSION['payment_notice'] =
-            'Paystack received your payment, but we could not complete your order update. Please contact support.';
+        error_log(
+            'Cart callback: Database payment update failed. Reference: ' .
+            $reference
+        );
 
-        redirect_to(BASE_URL . '/views/cart.php');
-        exit;
+        $_SESSION['payment_notice'] =
+            'Paystack confirmed your payment, but your order needs an update. Please contact support.';
+
+        redirect_to(BASE_URL . '/views/my_bookings.php');
     }
 
-    // Remove purchased items from this customer's cart
+    // Clear purchased cart items.
     $cleared = $orderController->clearPurchasedCartItemsForCustomer(
         (int) $payment['order_id'],
         (int) $payment['customer_id'],
@@ -111,41 +116,61 @@ if ($transactionStatus === 'success') {
 
     if (!$cleared) {
         error_log(
-            'Could not clear purchased cart items. Order ID: ' .
+            'Cart callback: Could not clear cart for order ' .
             $payment['order_id']
         );
     }
 
     $_SESSION['success'] =
-        'Your payment was successful! Your order has been confirmed.';
+        'Payment successful! Your order balance has been updated.';
 
-    redirect_to(BASE_URL . '/views/cart.php');
-    exit;
-}
-
-// Handle failed or abandoned payment
-if (
-    $transactionStatus === 'failed' ||
-    $transactionStatus === 'abandoned'
-) {
-
-    $failed = $orderController->markPaymentFailed($reference);
-
-    if ($failed) {
-        $_SESSION['error'] =
-            'Your payment was not completed. Your reserved inventory has been released.';
-    } else {
-        $_SESSION['payment_notice'] =
-            'We could not update your order after the failed payment. Please contact support.';
+    if (!is_logged_in()) {
+        redirect_to(BASE_URL . '/views/login.php');
     }
 
-    redirect_to(BASE_URL . '/views/cart.php');
-    exit;
+    redirect_to(BASE_URL . '/views/my_bookings.php');
 }
 
-// Handle pending or other transaction statuses
-$_SESSION['payment_notice'] =
-    'Your payment is still being processed. Please check again shortly.';
+// Handle confirmed failed transactions.
+if ($transactionStatus === 'failed') {
 
-redirect_to(BASE_URL . '/views/cart.php');
-exit;
+    $updated = $orderController->markPaymentFailed($reference);
+
+    if ($updated) {
+        $_SESSION['error'] =
+            'Payment failed. You can try again.';
+    } else {
+        $_SESSION['payment_notice'] =
+            'We could not update this payment. Please contact support.';
+    }
+
+    redirect_to(BASE_URL . '/views/my_bookings.php');
+}
+
+// Handle abandoned transactions separately.
+if ($transactionStatus === 'abandoned') {
+
+    $updated = $orderController->markPaymentCancelled($reference);
+
+    if ($updated) {
+        $_SESSION['error'] =
+            'Payment was cancelled. You can try again.';
+    } else {
+        $_SESSION['payment_notice'] =
+            'We could not update this payment. Please contact support.';
+    }
+
+    redirect_to(BASE_URL . '/views/my_bookings.php');
+}
+
+// Unknown or unresolved Paystack status.
+// Do not change payment or order status.
+error_log(
+    'Cart callback: Unresolved Paystack status for ' .
+    $reference . ': ' . $transactionStatus
+);
+
+$_SESSION['payment_notice'] =
+    'Your payment is still being verified. Please check again shortly.';
+
+redirect_to(BASE_URL . '/views/my_bookings.php');

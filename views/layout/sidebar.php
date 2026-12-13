@@ -48,22 +48,32 @@ $unreadAdminEnquiries =
                 Manage Enquiries
 
                 <?php if ($unreadAdminEnquiries > 0): ?>
-    <span class="notification-badge"
-          style="background-color: #dc3545 !important;
-                 color: #ffffff !important;
-                 display: inline-flex !important;
-                 align-items: center;
-                 justify-content: center;
-                 width: 22px;
-                 height: 22px;
-                 border-radius: 50%;
-                 font-size: 12px;
-                 font-weight: bold;
-                 margin-left: 6px;">
-        <?php echo $unreadAdminEnquiries; ?>
-    </span>
-<?php endif; ?>
 
+                    <span class="notification-badge"
+                          style="background-color: #dc3545 !important;
+                                 color: #ffffff !important;
+                                 display: inline-flex !important;
+                                 align-items: center;
+                                 justify-content: center;
+                                 width: 22px;
+                                 height: 22px;
+                                 border-radius: 50%;
+                                 font-size: 12px;
+                                 font-weight: bold;
+                                 margin-left: 6px;">
+
+                        <?php echo $unreadAdminEnquiries; ?>
+
+                    </span>
+
+                <?php endif; ?>
+
+            </a>
+        </li>
+
+        <li>
+            <a href="<?php echo BASE_URL; ?>/views/admin/site_visits.php">
+                Manage Site Visits
             </a>
         </li>
 
